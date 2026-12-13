@@ -16,7 +16,7 @@ services:
       - key: HOST
         value: 0.0.0.0
       - key: LIVE_LOOKBACK_DAYS
-        value: "250"
+        value: "620"
       - key: LIVE_MAX_TRADES
         value: "4000"
       - key: LIVE_CACHE_SECONDS

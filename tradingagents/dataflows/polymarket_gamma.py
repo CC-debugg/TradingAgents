@@ -15,6 +15,7 @@ import requests
 
 GAMMA_BASE = "https://gamma-api.polymarket.com"
 CLOB_BASE = "https://clob.polymarket.com"
+PRICES_HISTORY_URL = "https://data-api.polymarket.com/v2/prices-history"
 
 
 def _parse_date(value: str) -> datetime:
@@ -85,7 +86,7 @@ def fetch_polymarket_daily_ohlcv(
     start_date: Annotated[str, "Start date yyyy-mm-dd"],
     end_date: Annotated[str, "End date yyyy-mm-dd"],
 ) -> pd.DataFrame:
-    """Daily OHLCV from CLOB price history (Yes outcome, 0–1 probability scale)."""
+    """Daily OHLCV from Data API v2 price history (Yes outcome, 0–1 probability scale)."""
     _parse_date(start_date)
     _parse_date(end_date)
 
@@ -97,39 +98,29 @@ def fetch_polymarket_daily_ohlcv(
     if not token_id:
         return pd.DataFrame()
 
-    start_ts = int(pd.Timestamp(start_date, tz="UTC").timestamp())
-    end_ts = int((pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)).timestamp())
-    span_days = (pd.Timestamp(end_date) - pd.Timestamp(start_date)).days
-
-    params: dict = {"market": token_id, "fidelity": 1440}
-    # CLOB rejects very long startTs/endTs windows; use interval=max and filter locally.
-    if span_days <= 90:
-        params["startTs"] = start_ts
-        params["endTs"] = end_ts
-    else:
-        params["interval"] = "max"
-
+    # CLOB /prices-history was retired (HTTP 410). Data API v2 caps start/end at 15 days,
+    # so pull the full daily series and filter locally.
+    params: dict = {"token_id": token_id, "interval": "max", "bucket_seconds": 86400, "limit": 10000}
+    history: list = []
     try:
-        r = requests.get(f"{CLOB_BASE}/prices-history", params=params, timeout=20)
-        if r.status_code == 400 and "interval" not in params:
-            r = requests.get(
-                f"{CLOB_BASE}/prices-history",
-                params={"market": token_id, "interval": "max", "fidelity": 1440},
-                timeout=20,
-            )
-        r.raise_for_status()
-        payload = r.json()
+        for _ in range(10):
+            r = requests.get(PRICES_HISTORY_URL, params=params, timeout=20)
+            r.raise_for_status()
+            payload = r.json()
+            history.extend(payload.get("data") or [])
+            cursor = (payload.get("pagination") or {}).get("next_cursor")
+            if not cursor:
+                break
+            params["cursor"] = cursor
     except Exception:
         return pd.DataFrame()
-
-    history = payload.get("history", payload) if isinstance(payload, dict) else payload
-    if not isinstance(history, list) or not history:
+    if not history:
         return pd.DataFrame()
 
     rows = []
     for pt in history:
-        ts = pt.get("t")
-        price = pt.get("p")
+        ts = pt.get("timestamp")
+        price = pt.get("price")
         if ts is None or price is None:
             continue
         rows.append(

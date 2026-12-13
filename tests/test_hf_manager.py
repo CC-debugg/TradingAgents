@@ -51,3 +51,14 @@ def test_hf_manager_weights_sum_to_one():
     _, w = hf_manager_returns(rm, merged_tilt={sid: 1.0 for sid in BASE_SLEEVE_IDS})
     assert w
     assert abs(sum(w.values()) - 1.0) < 1e-4
+
+
+def test_blend_returns_does_not_pad_pre_history_with_zeros():
+    from tradingagents.quant.regime_allocator import blend_returns
+
+    idx = pd.bdate_range("2025-05-01", periods=120)
+    early = pd.Series(0.0, index=idx)
+    late = pd.Series(0.01, index=idx[60:])
+    out = blend_returns({"a": early, "b": late}, {"a": 0.5, "b": 0.5}, min_sleeves=2)
+    assert out.index.min() == idx[60]
+    assert (out > 0).all()

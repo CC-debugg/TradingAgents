@@ -16,6 +16,8 @@ RUN pip install --no-cache-dir -r requirements-live-dashboard.txt
 COPY tradingagents/ tradingagents/
 COPY scripts/serve_polymarket_live.py scripts/
 COPY assets/dashboard_outputs/live_app/ assets/dashboard_outputs/live_app/
+COPY data/polymarket_cache/whale_roll_log.json data/polymarket_cache/whale_roll_log.json
+COPY data/polymarket_cache/gta-vi-released-before-june-2026_trades.csv data/polymarket_cache/gta-vi-released-before-june-2026_trades.csv
 
 # Cloud platforms set PORT; never enable live CLOB on public demo by default
 ENV POLYMARKET_LIVE=0

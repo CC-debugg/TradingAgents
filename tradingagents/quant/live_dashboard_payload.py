@@ -35,7 +35,7 @@ from tradingagents.quant.strategy_audit import build_strategy_audit
 from tradingagents.quant.strategy_walk_forward import walk_forward_returns
 from tradingagents.quant.strategy_catalog import DASHBOARD_VERSION, STRATEGY_CATALOG, StrategySpec
 from tradingagents.quant.trading_costs import ROUND_TRIP_BPS
-from tradingagents.quant.whale_monitor import SELECTION_RULE, build_whale_monitor
+from tradingagents.quant.whale_monitor import SELECTION_RULE, build_whale_monitor, load_roll_log
 from tradingagents.quant.whale_strategy import daily_whale_flow, strategy_metrics
 
 NY = ZoneInfo("America/New_York")
@@ -44,11 +44,11 @@ MAX_EQUITY_POINTS = 500
 
 
 def _lookback_days() -> int:
-    raw = os.environ.get("LIVE_LOOKBACK_DAYS", "400").strip()
+    raw = os.environ.get("LIVE_LOOKBACK_DAYS", "620").strip()
     try:
         return max(60, int(raw))
     except ValueError:
-        return 400
+        return 620
 
 
 def _downsample_equity(cum: pd.Series, max_points: int = MAX_EQUITY_POINTS) -> list[dict]:
@@ -120,9 +120,11 @@ def _apply_dynamic_composite(
 ) -> tuple[dict[str, pd.Series], dict[str, float], dict, dict[str, float]]:
     dual = build_dual_regime_snapshot(barra)
     merged_tilt = dual.get("merged_sleeve_tilt", {})
+    # Official books keep the GTA research whale sleeve (stable resume / paper PnL).
+    # whale_flow_rolled is research-only — see its own tab.
     # Production book: whale + pairs only (matches v2.1 positive PROD metrics).
     prod_weights = regime_dynamic_weights(returns_map, merged_tilt, production_only=True)
-    comp = blend_returns(returns_map, prod_weights)
+    comp = blend_returns(returns_map, prod_weights, min_sleeves=2)
     research_weights = regime_dynamic_weights(returns_map, merged_tilt, production_only=False)
     out = dict(returns_map)
     if len(comp):
@@ -563,6 +565,7 @@ def build_live_payload(
         "signals_raw": {k: float(v) for k, v in exec_snap["signals_raw"].items()},
         "whale_live": exec_snap["whale"],
         "whale_monitor": whale_monitor,
+        "whale_roll_log": load_roll_log(),
         "whale_backtest_market": _backtest_market_note(bundle, slug),
         "pairs_live": exec_snap["pairs"],
         "news_gate": news_gate,

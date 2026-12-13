@@ -1,8 +1,9 @@
 """Live whale-flow monitor on an active Polymarket market.
 
 The whale_flow backtest stays on its (resolved) research market; this module
-picks a still-trading market by a fixed, performance-blind rule and reports the
-same v2 signal plus the latest large trades on every dashboard refresh.
+picks a still-trading market by a fixed, performance-blind rule, holds it until
+it resolves (data/polymarket_cache/whale_roll_log.json), and reports the same v2
+signal plus the latest large trades on every dashboard refresh.
 """
 
 from __future__ import annotations
@@ -11,11 +12,16 @@ import json
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pandas as pd
 import requests
 
-from tradingagents.dataflows.polymarket_gamma import GAMMA_BASE, fetch_polymarket_daily_ohlcv
+from tradingagents.dataflows.polymarket_gamma import (
+    GAMMA_BASE,
+    fetch_polymarket_daily_ohlcv,
+    resolve_market_slug,
+)
 from tradingagents.dataflows.polymarket_whale import fetch_large_trades_history
 from tradingagents.quant.whale_strategy import (
     WhaleStrategyConfig,
@@ -32,10 +38,13 @@ MIN_TRADE_USD = 500.0
 
 SELECTION_RULE = (
     f"Highest lifetime volume among active Yes/No markets resolving ≥{MIN_DAYS_TO_RESOLUTION} days out "
-    f"with Yes priced {PROB_BAND[0]:.0%}–{PROB_BAND[1]:.0%}; re-selected hourly, rolls when it resolves."
+    f"with Yes priced {PROB_BAND[0]:.0%}–{PROB_BAND[1]:.0%}; held until it resolves, then rolls to the next pick."
 )
 
+ROLL_LOG_PATH = Path(__file__).resolve().parents[2] / "data" / "polymarket_cache" / "whale_roll_log.json"
+
 _selection_cache: dict = {"at": 0.0, "market": None}
+_roll_cache: dict = {"at": 0.0, "log": None}
 
 
 def _yes_price(market: dict) -> float | None:
@@ -56,14 +65,90 @@ def _eligible(market: dict) -> bool:
     return bool(market.get("clobTokenIds") and market.get("conditionId"))
 
 
+def _pick_by_rule(exclude: set[str] | None = None) -> dict | None:
+    """Raw SELECTION_RULE pick from Gamma (no stickiness), skipping excluded slugs."""
+    exclude = exclude or set()
+    end_min = (datetime.now(timezone.utc) + timedelta(days=MIN_DAYS_TO_RESOLUTION)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    params = {"active": "true", "closed": "false", "limit": 100, "order": "volumeNum",
+              "ascending": "false", "end_date_min": end_min}
+    for offset in (0, 100, 200):
+        try:
+            r = requests.get(f"{GAMMA_BASE}/markets", params={**params, "offset": offset}, timeout=15)
+            r.raise_for_status()
+            batch = r.json()
+        except Exception:
+            return None
+        if not isinstance(batch, list) or not batch:
+            return None
+        picked = next((m for m in batch if m.get("slug") not in exclude and _eligible(m)), None)
+        if picked:
+            return picked
+    return None
+
+
+def load_roll_log() -> list[dict]:
+    try:
+        return json.loads(ROLL_LOG_PATH.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def _market_resolved(market: dict | None) -> bool:
+    if not market:
+        return False
+    if market.get("closed"):
+        return True
+    end = str(market.get("endDate") or "")[:10]
+    return bool(end) and pd.Timestamp(end) < pd.Timestamp(datetime.now(timezone.utc).date())
+
+
+def current_roll_log(force: bool = False) -> list[dict]:
+    """Roll log with the open segment checked for resolution (hourly); rolls forward when needed."""
+    now = time.time()
+    if not force and _roll_cache["log"] is not None and now - _roll_cache["at"] < SELECTION_CACHE_SECONDS:
+        return _roll_cache["log"]
+    log = load_roll_log()
+    if log and log[-1].get("end") is None:
+        open_seg = log[-1]
+        meta = resolve_market_slug(open_seg["slug"])
+        if _market_resolved(meta):
+            closed_on = str((meta or {}).get("closedTime") or (meta or {}).get("endDate") or "")[:10]
+            last_day = pd.Timestamp(closed_on or datetime.now(timezone.utc).date()) - pd.Timedelta(days=1)
+            open_seg["end"] = last_day.strftime("%Y-%m-%d")
+            nxt = _pick_by_rule(exclude={seg["slug"] for seg in log})
+            if nxt:
+                log.append(
+                    {
+                        "slug": nxt["slug"],
+                        "start": (last_day + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
+                        "end": None,
+                        "note": "Monitor-rule pick after previous market resolved; held until it resolves.",
+                    }
+                )
+            try:
+                ROLL_LOG_PATH.write_text(json.dumps(log, indent=2) + "\n")
+            except OSError:
+                pass
+    _roll_cache.update({"at": now, "log": log})
+    return log
+
+
 def select_monitor_market(force: bool = False) -> dict | None:
-    """Apply SELECTION_RULE (or POLYMARKET_MONITOR_SLUG override) and cache for an hour."""
+    """Open roll-log market (or POLYMARKET_MONITOR_SLUG override), else SELECTION_RULE; cached an hour."""
     override = os.environ.get("POLYMARKET_MONITOR_SLUG", "").strip()
     now = time.time()
     cached = _selection_cache.get("market")
     if not force and cached and now - _selection_cache["at"] < SELECTION_CACHE_SECONDS:
         if not override or cached.get("slug") == override:
             return cached
+
+    if not override:
+        log = current_roll_log(force=force)
+        if log and log[-1].get("end") is None:
+            held = resolve_market_slug(log[-1]["slug"])
+            if held and not _market_resolved(held):
+                _selection_cache.update({"at": now, "market": held})
+                return held
 
     end_min = (datetime.now(timezone.utc) + timedelta(days=MIN_DAYS_TO_RESOLUTION)).strftime("%Y-%m-%dT%H:%M:%SZ")
     params: dict = {"active": "true", "closed": "false", "limit": 100}

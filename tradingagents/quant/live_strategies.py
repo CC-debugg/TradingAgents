@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 
 import pandas as pd
 
@@ -22,6 +23,7 @@ from tradingagents.quant.alpha_sleeves import (
 from tradingagents.quant.pairs_stat_arb import pairs_spread_returns_v2
 from tradingagents.quant.rl_sleeve import load_rl_sleeve_returns
 from tradingagents.quant.polymarket_strategy import StrategyConfig, load_universe_prices
+from tradingagents.quant.whale_monitor import current_roll_log, load_roll_log
 from tradingagents.quant.whale_strategy import (
     WhaleStrategyConfig,
     backtest_whale_strategy,
@@ -174,6 +176,65 @@ def fetch_live_data_bundle(
     }
 
 
+ROLL_WARMUP_DAYS = 60
+ROLL_MAX_TRADES = 20000
+_roll_segment_cache: dict[tuple[str, str], tuple[float, pd.Series]] = {}
+
+
+def _roll_segment_returns(slug: str, seg_start: str, seg_end: str) -> pd.Series:
+    """Whale v2 returns on one roll-log market, flat before seg_start (entry pays TC)."""
+    key = (slug, seg_end)
+    hit = _roll_segment_cache.get(key)
+    if hit and time.time() - hit[0] < 3600:
+        return hit[1]
+    meta = fetch_market_meta(slug) or {}
+    trades = fetch_large_trades_history(
+        min_cash_usd=500,
+        market_slug=slug,
+        condition_id=meta.get("conditionId") or None,
+        max_trades=ROLL_MAX_TRADES,
+    )
+    if meta.get("closed") and len(trades):
+        prob = _prob_from_trades(trades)
+    else:
+        warm = (pd.Timestamp(seg_start) - pd.Timedelta(days=ROLL_WARMUP_DAYS)).strftime("%Y-%m-%d")
+        ohlcv = fetch_polymarket_daily_ohlcv(slug, warm, seg_end)
+        prob = ohlcv["Close"].dropna() if not ohlcv.empty else pd.Series(dtype=float)
+    if prob.empty or trades.empty:
+        return pd.Series(dtype=float)
+    prob.index = pd.to_datetime(prob.index).tz_localize(None).normalize()
+    prob = prob.groupby(level=0).last().sort_index()
+    cfg = WhaleStrategyConfig()
+    flow = daily_whale_flow(trades).reindex(prob.index).fillna(0)
+    sig = whale_flow_signal_v2(flow, prob, cfg)
+    sig[sig.index < pd.Timestamp(seg_start)] = 0.0
+    ret, _ = backtest_whale_strategy(prob, sig, fee_bps=cfg.fee_bps)
+    ret = ret.loc[seg_start:seg_end].fillna(0.0)
+    _roll_segment_cache[key] = (time.time(), ret)
+    return ret
+
+
+def rolled_whale_returns(research: pd.Series, end: str) -> tuple[pd.Series, list[dict]]:
+    """
+    Book-level whale sleeve: research-market returns through its roll-log end,
+    then whale v2 on each subsequent monitor market (whale_roll_log.json).
+    """
+    log = current_roll_log()
+    if len(log) < 2 or research.empty:
+        return research, log
+    parts = [research.loc[: log[0]["end"]]]
+    for seg in log[1:]:
+        seg_end = seg.get("end") or end
+        if pd.Timestamp(seg["start"]) > pd.Timestamp(end):
+            break
+        try:
+            parts.append(_roll_segment_returns(seg["slug"], seg["start"], min(seg_end, end)))
+        except Exception:
+            continue
+    rolled = pd.concat([p for p in parts if len(p)]).sort_index()
+    return rolled[~rolled.index.duplicated(keep="last")], log
+
+
 def collect_strategy_returns(
     start: str,
     end: str,
@@ -199,6 +260,12 @@ def collect_strategy_returns(
             out["whale_flow"] = wr_v2
         except Exception as exc:
             errors["whale_flow"] = str(exc)
+        log = load_roll_log()
+        if "whale_flow" in out and log and log[0]["slug"] == slug:
+            try:
+                out["whale_flow_rolled"], _ = rolled_whale_returns(out["whale_flow"], end)
+            except Exception as exc:
+                errors["whale_flow_rolled"] = str(exc)
     else:
         errors.setdefault("whale_flow", "missing Polymarket trades or price series")
 

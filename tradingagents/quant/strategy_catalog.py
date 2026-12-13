@@ -30,7 +30,8 @@ STRATEGY_CATALOG: list[StrategySpec] = [
         "multi_strategy_index",
         "Multi-Strategy Index (1/7)",
         "HF · Equal-weight book",
-        "Equal 1/7 blend of all 7 base sleeves. Official $1M paper PnL tracks this index from sim start.",
+        "Equal 1/7 blend of all 7 base sleeves once enough sleeves have live history "
+        "(no fake 0% padding before a sleeve starts). Official $1M paper PnL tracks this index from sim start.",
         True,
         "hf_manager.equal_weight_returns · benchmark + paper book",
         False,
@@ -48,10 +49,20 @@ STRATEGY_CATALOG: list[StrategySpec] = [
         "whale_flow",
         "Whale flow (conviction v2)",
         "PM / Microstructure",
-        "POLY only: large-trade net flow ≥$12k, ≥4 trades, aligned with EMA trend.",
+        "Research backtest on GTA VI (fixed sample). Live signal + book sleeve use the rolled monitor market.",
         True,
         "whale_strategy.whale_flow_signal_v2 · WorldQuant flow alpha",
         True,
+    ),
+    StrategySpec(
+        "whale_flow_rolled",
+        "Whale flow · rolled live markets",
+        "PM / Microstructure",
+        "Same v2 rule; GTA research market through 2026-05-31, then the live monitor market "
+        "(held until it resolves, then rolls). This is the whale sleeve inside the books.",
+        True,
+        "live_strategies.rolled_whale_returns · data/polymarket_cache/whale_roll_log.json",
+        False,
     ),
     StrategySpec(
         "pairs_stat_arb",
@@ -119,4 +130,4 @@ STRATEGY_CATALOG: list[StrategySpec] = [
     ),
 ]
 
-DASHBOARD_VERSION = "2.12-drop-binance-latency"
+DASHBOARD_VERSION = "2.13-book-align"

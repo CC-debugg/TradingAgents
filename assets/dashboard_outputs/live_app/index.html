@@ -700,15 +700,31 @@
       );
     }
 
+    function renderRollLog() {
+      const log = payload.whale_roll_log || [];
+      if (!log.length) return "";
+      const rows = log.map(function (seg) {
+        return "<tr><td>" + (seg.slug || "") + "</td><td>" + (seg.start || "—") +
+          "</td><td>" + (seg.end || "open") + "</td><td>" + (seg.note || "") + "</td></tr>";
+      }).join("");
+      return (
+        '<div class="card"><h2>Whale roll log</h2>' +
+        '<p class="desc">Research market first; after it resolves, sleeve follows the live monitor market until that one resolves, then rolls again.</p>' +
+        '<table class="flow-table"><thead><tr><th>Market</th><th>Start</th><th>End</th><th>Note</th></tr></thead><tbody>' +
+        rows + "</tbody></table></div>"
+      );
+    }
+
     function renderBacktestMarketNote(id) {
       const bt = payload.whale_backtest_market || {};
+      if (id === "whale_flow_rolled") return renderRollLog();
       if (!["whale_flow", "poly_mean_reversion"].includes(id) || !bt.slug) return "";
       return (
-        '<p class="desc">Backtest sample: <b>' + bt.slug + "</b>" +
+        '<p class="desc">Research backtest sample: <b>' + bt.slug + "</b>" +
         (bt.resolved ? " · <b>resolved</b>" : "") +
         " · " + (bt.history_start || "—") + " → " + (bt.history_end || "—") +
         " · " + (bt.n_large_trades || 0).toLocaleString() + " large trades." +
-        (payload.whale_monitor && payload.whale_monitor.ok ? " Live signal: see <b>Live whale monitor</b> below." : "") +
+        " Books use <b>Whale flow · rolled live markets</b>; live signal: see <b>Live whale monitor</b> below." +
         "</p>"
       );
     }

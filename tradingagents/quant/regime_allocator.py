@@ -53,11 +53,40 @@ def regime_dynamic_weights(
     return inverse_corr_weights(corr, base)
 
 
-def blend_returns(returns_map: dict[str, pd.Series], weights: dict[str, float]) -> pd.Series:
+def blend_returns(
+    returns_map: dict[str, pd.Series],
+    weights: dict[str, float],
+    min_sleeves: int = 4,
+) -> pd.Series:
+    """
+    Weighted sleeve blend.
+
+    Important: do NOT invent 0% returns before a sleeve's history starts (that made the
+    Multi-Strategy / HF equity curves look artificially flat on short crypto lookbacks).
+    Once a sleeve has begun, missing days are treated as flat (0). Each day renormalizes
+    over sleeves that have started; the book itself starts when ≥ min_sleeves are live.
+    """
     cols = {k: returns_map[k] for k in weights if k in returns_map and len(returns_map[k])}
     if not cols:
         return pd.Series(dtype=float)
-    df = pd.DataFrame(cols).fillna(0)
-    w = pd.Series({k: weights[k] for k in df.columns})
-    w = w / w.sum()
-    return df.dot(w)
+    df = pd.DataFrame(cols)
+    for c in df.columns:
+        first = df[c].first_valid_index()
+        if first is not None:
+            df.loc[first:, c] = df.loc[first:, c].fillna(0.0)
+    live = df.notna()
+    need = min(min_sleeves, len(df.columns))
+    df = df.loc[live.sum(axis=1) >= need]
+    if df.empty:
+        return pd.Series(dtype=float)
+    w = pd.Series({k: float(weights[k]) for k in df.columns})
+    out = []
+    for dt, row in df.iterrows():
+        mask = row.notna()
+        ww = w[mask]
+        if ww.sum() <= 0:
+            out.append(0.0)
+            continue
+        ww = ww / ww.sum()
+        out.append(float((row[mask] * ww).sum()))
+    return pd.Series(out, index=df.index, dtype=float)
